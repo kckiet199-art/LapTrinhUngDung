@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MiniSupermarket.API.Models;
 
@@ -5,6 +6,7 @@ namespace MiniSupermarket.API.Controllers;
 
 [ApiController]
 [Route("api/customers")]
+[Authorize(Roles = "Admin,Cashier")]
 public class CustomersController : ControllerBase
 {
     private static readonly object Sync = new();
@@ -44,7 +46,7 @@ public class CustomersController : ControllerBase
             return GetAll();
 
         keyword = keyword.Trim();
-        var phoneKeyword = NormalizePhone(keyword);
+        var phoneKeyword = Customer.NormalizePhone(keyword);
         lock (Sync)
         {
             var results = Items.Where(x => x.FullName.Contains(keyword, StringComparison.OrdinalIgnoreCase)
@@ -56,16 +58,6 @@ public class CustomersController : ControllerBase
     [HttpPost]
     public IActionResult Create(Customer item)
     {
-        if (string.IsNullOrWhiteSpace(item.FullName))
-            return BadRequest(new { message = "Vui lòng nhập tên khách hàng." });
-        item.FullName = item.FullName.Trim();
-        if (string.IsNullOrWhiteSpace(item.PhoneNumber))
-            return BadRequest(new { message = "Vui lòng nhập số điện thoại." });
-
-        item.PhoneNumber = NormalizePhone(item.PhoneNumber);
-        if (item.PhoneNumber.Length is < 9 or > 15 || item.PhoneNumber.Any(c => c is < '0' or > '9'))
-            return BadRequest(new { message = "Số điện thoại phải có từ 9 đến 15 chữ số." });
-
         lock (Sync)
         {
             if (Items.Any(x => x.PhoneNumber == item.PhoneNumber))
@@ -80,16 +72,6 @@ public class CustomersController : ControllerBase
     [HttpPut("{id:int}")]
     public IActionResult Update(int id, Customer item)
     {
-        if (string.IsNullOrWhiteSpace(item.FullName))
-            return BadRequest(new { message = "Vui lòng nhập tên khách hàng." });
-        item.FullName = item.FullName.Trim();
-        if (string.IsNullOrWhiteSpace(item.PhoneNumber))
-            return BadRequest(new { message = "Vui lòng nhập số điện thoại." });
-
-        item.PhoneNumber = NormalizePhone(item.PhoneNumber);
-        if (item.PhoneNumber.Length is < 9 or > 15 || item.PhoneNumber.Any(c => c is < '0' or > '9'))
-            return BadRequest(new { message = "Số điện thoại phải có từ 9 đến 15 chữ số." });
-
         lock (Sync)
         {
             int index = Items.FindIndex(x => x.CustomerId == id);
@@ -106,6 +88,7 @@ public class CustomersController : ControllerBase
     }
 
     [HttpDelete("{id:int}")]
+    [Authorize(Roles = "Admin")]
     public IActionResult Delete(int id)
     {
         lock (Sync)
@@ -115,13 +98,5 @@ public class CustomersController : ControllerBase
 
             return NoContent();
         }
-    }
-
-    private static string NormalizePhone(string phone)
-    {
-        string normalized = new(phone.Where(c => !char.IsWhiteSpace(c) && c != '-' && c != '.').ToArray());
-        return normalized.StartsWith("+84", StringComparison.Ordinal)
-            ? "0" + normalized[3..]
-            : normalized;
     }
 }

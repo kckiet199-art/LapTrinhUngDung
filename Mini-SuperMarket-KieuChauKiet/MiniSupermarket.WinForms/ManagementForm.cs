@@ -1,4 +1,4 @@
-using System.Net.Http;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
 
@@ -6,13 +6,8 @@ namespace MiniSupermarket.WinForms;
 
 public abstract class ManagementForm<T> : Form where T : class
 {
-    private static readonly HttpClient Client = new()
-    {
-        BaseAddress = new Uri("https://localhost:7123/api/"),
-        Timeout = TimeSpan.FromSeconds(10)
-    };
-
     private readonly string _route;
+    private T? _selectedItem;
     private readonly TextBox _id = new() { ReadOnly = true, Width = 55 };
     private readonly TextBox _name = new() { Width = 185 };
     private readonly TextBox _extra = new() { Width = 220 };
@@ -30,10 +25,10 @@ public abstract class ManagementForm<T> : Form where T : class
     };
 
     protected ManagementForm(string title, string route, string nameLabel, string extraLabel,
-        string idProperty, string nameProperty, string extraProperty)
+        string idProperty, string nameProperty, string extraProperty, bool canDelete = true)
     {
         _route = route;
-        Text = title;
+        Text = $"{title} - Quyền hiện tại: {SessionManager.CurrentRole}";
         StartPosition = FormStartPosition.CenterParent;
         ClientSize = new Size(820, 480);
         MinimumSize = new Size(590, 360);
@@ -56,7 +51,8 @@ public abstract class ManagementForm<T> : Form where T : class
         var actions = new FlowLayoutPanel { AutoSize = true, Dock = DockStyle.Fill };
         AddButton(actions, "Thêm", () => SaveAsync(false));
         AddButton(actions, "Sửa", () => SaveAsync(true));
-        AddButton(actions, "Xóa", DeleteAsync);
+        var delete = AddButton(actions, canDelete ? "Xóa" : "Xóa (Chỉ Admin)", DeleteAsync);
+        delete.Enabled = canDelete;
         AddButton(actions, "Làm mới ô nhập", () =>
         {
             ClearFields();
@@ -72,6 +68,7 @@ public abstract class ManagementForm<T> : Form where T : class
                 return;
 
             var values = ReadItem(item);
+            _selectedItem = item;
             _id.Text = values.Id.ToString();
             _name.Text = values.Name;
             _extra.Text = values.Extra;
@@ -94,29 +91,35 @@ public abstract class ManagementForm<T> : Form where T : class
     }
 
     protected abstract T CreateItem(string name, string extra);
+    protected virtual T EditItem(T item, string name, string extra) => CreateItem(name, extra);
     protected abstract (int Id, string Name, string Extra) ReadItem(T item);
 
     private static Label LabelFor(string text)
         => new() { Text = text, AutoSize = true, Margin = new Padding(3, 6, 3, 0) };
 
-    private void AddButton(FlowLayoutPanel panel, string text, Func<Task> action)
+    private Button AddButton(FlowLayoutPanel panel, string text, Func<Task> action)
     {
         var button = new Button { Text = text, AutoSize = true };
         button.Click += async (_, _) => await RunAsync(action);
         panel.Controls.Add(button);
+        return button;
     }
 
     private async Task LoadAsync(string? query = null)
     {
         string path = query == null ? _route : $"{_route}/search{query}";
-        var items = await Client.GetFromJsonAsync<List<T>>(path);
-        _grid.DataSource = items ?? new List<T>();
-        ClearFields();
+        using var response = await ApiClientService.SendAsync(HttpMethod.Get, path);
+        if (await CheckResponseAsync(response))
+        {
+            _grid.DataSource = await response.Content.ReadFromJsonAsync<List<T>>() ?? new List<T>();
+            ClearFields();
+        }
     }
 
     private void ClearFields()
     {
         _grid.ClearSelection();
+        _selectedItem = null;
         _id.Clear();
         _name.Clear();
         _extra.Clear();
@@ -124,7 +127,7 @@ public abstract class ManagementForm<T> : Form where T : class
 
     private async Task SaveAsync(bool update)
     {
-        if (update && !int.TryParse(_id.Text, out _))
+        if (update && _selectedItem is null)
         {
             MessageBox.Show(this, "Hãy chọn dòng cần sửa.");
             return;
@@ -136,10 +139,13 @@ public abstract class ManagementForm<T> : Form where T : class
             return;
         }
 
-        var item = CreateItem(_name.Text.Trim(), _extra.Text.Trim());
-        using var response = update
-            ? await Client.PutAsJsonAsync($"{_route}/{_id.Text}", item)
-            : await Client.PostAsJsonAsync(_route, item);
+        string name = _name.Text.Trim();
+        string extra = _extra.Text.Trim();
+        var item = update ? EditItem(_selectedItem!, name, extra) : CreateItem(name, extra);
+        using var response = await ApiClientService.SendAsync(
+            update ? HttpMethod.Put : HttpMethod.Post,
+            update ? $"{_route}/{_id.Text}" : _route,
+            JsonContent.Create(item));
 
         if (await CheckResponseAsync(response))
         {
@@ -160,7 +166,7 @@ public abstract class ManagementForm<T> : Form where T : class
         if (MessageBox.Show(this, "Bạn có muốn xóa dòng đã chọn?", "Xác nhận", MessageBoxButtons.YesNo) != DialogResult.Yes)
             return;
 
-        using var response = await Client.DeleteAsync($"{_route}/{id}");
+        using var response = await ApiClientService.SendAsync(HttpMethod.Delete, $"{_route}/{id}");
         if (await CheckResponseAsync(response))
         {
             MessageBox.Show(this, "Xóa thành công.");
@@ -174,12 +180,32 @@ public abstract class ManagementForm<T> : Form where T : class
         if (response.IsSuccessStatusCode)
             return true;
 
+        if (response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            SessionManager.Clear();
+            MessageBox.Show(this, "Phiên làm việc đã hết hạn. Vui lòng đăng nhập lại.");
+            if (Owner is FormMain menu)
+                menu.DialogResult = DialogResult.Retry;
+            Close();
+            return false;
+        }
+
+        if (response.StatusCode == HttpStatusCode.Forbidden)
+        {
+            MessageBox.Show(this, "Tài khoản hiện tại không có quyền thực hiện thao tác này.");
+            return false;
+        }
+
         string message = $"API trả về HTTP {(int)response.StatusCode}.";
         try
         {
             using var json = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
             if (json.RootElement.TryGetProperty("message", out var value))
                 message = value.GetString() ?? message;
+            else if (json.RootElement.TryGetProperty("errors", out var errors))
+                message = string.Join(Environment.NewLine, errors.EnumerateObject()
+                    .SelectMany(error => error.Value.EnumerateArray())
+                    .Select(error => error.GetString()));
         }
         catch (JsonException)
         {
@@ -211,7 +237,8 @@ public abstract class ManagementForm<T> : Form where T : class
         }
         finally
         {
-            _layout.Enabled = true;
+            if (!IsDisposed)
+                _layout.Enabled = true;
         }
     }
 }

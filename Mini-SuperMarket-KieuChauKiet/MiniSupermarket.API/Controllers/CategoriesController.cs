@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using MiniSupermarket.API.Models;
 
@@ -5,6 +6,7 @@ namespace MiniSupermarket.API.Controllers;
 
 [ApiController]
 [Route("api/categories")]
+[Authorize]
 public class CategoriesController : ControllerBase
 {
     private static readonly object Sync = new();
@@ -15,6 +17,20 @@ public class CategoriesController : ControllerBase
         new() { CategoryId = 2, CategoryName = "Đồ uống", Description = "Nước ngọt, trà" },
         new() { CategoryId = 3, CategoryName = "Sữa", Description = "Sữa tươi, phô mai" }
     };
+
+    [HttpGet("admin-dashboard")]
+    [Authorize(Roles = "Admin")]
+    public IActionResult GetAdminDashboard()
+    {
+        return Ok(new { message = "Chào mừng Admin!" });
+    }
+
+    [HttpGet("staff-pos")]
+    [Authorize(Roles = "Admin,Cashier")]
+    public IActionResult GetStaffPos()
+    {
+        return Ok(new { message = "Màn hình POS thu ngân đã sẵn sàng." });
+    }
 
     [HttpGet]
     public IActionResult GetAll()
